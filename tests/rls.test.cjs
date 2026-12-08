@@ -1,0 +1,71 @@
+const { test } = require('node:test')
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const { PGlite } = require('@electric-sql/pglite')
+
+test('isolated PostgreSQL: registration, photos, approval and public visibility obey existing RLS', async () => {
+  const db = new PGlite()
+  try {
+    // Minimal Supabase platform scaffolding; application schema/policies are unmodified.
+    await db.exec([
+      'create role anon; create role authenticated; create role service_role bypassrls;',
+      'create schema auth;',
+      'create table auth.users (id uuid primary key, raw_user_meta_data jsonb);',
+      "create function auth.uid() returns uuid language sql stable as $$ select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid $$;",
+      'create schema storage;',
+      'create table storage.buckets (id text primary key, name text, public boolean);',
+      'create table storage.objects (id uuid primary key default gen_random_uuid(), bucket_id text, name text);',
+      'alter table storage.objects enable row level security;',
+      "create function storage.foldername(name text) returns text[] language sql immutable as $$ select (string_to_array(name, '/'))[1:array_length(string_to_array(name, '/'), 1)-1] $$;",
+      'grant usage on schema public, auth, storage to anon, authenticated;',
+    ].join('\n'))
+    await db.exec(fs.readFileSync('supabase/schema.sql', 'utf8'))
+    await db.exec(fs.readFileSync('supabase/migrations/202612070001_stage_fixes.sql', 'utf8'))
+    await db.exec('grant select, insert, update, delete on all tables in schema public, storage to anon, authenticated;')
+    const landlord = '00000000-0000-0000-0000-000000000001'
+    const admin = '00000000-0000-0000-0000-000000000002'
+    const outsider = '00000000-0000-0000-0000-000000000003'
+    const stranger = '00000000-0000-0000-0000-000000000004'
+    for (const [id, role] of [[landlord, 'landlord'], [admin, 'admin'], [outsider, 'tenant'], [stranger, 'tenant']]) {
+      await db.query('insert into auth.users values ($1, $2)', [id, JSON.stringify({ role, full_name: 'Test user' })])
+    }
+    assert.equal((await db.query('select role from profiles where id=$1', [landlord])).rows[0].role, 'landlord')
+    assert.equal((await db.query('select role from profiles where id=$1', [admin])).rows[0].role, 'tenant')
+    await db.query("update profiles set role='admin' where id=$1", [admin])
+    const as = async (role, id = '') => {
+      await db.exec('reset role; set role ' + role)
+      await db.query("select set_config('request.jwt.claim.sub', $1, false)", [id])
+    }
+    await as('authenticated', landlord)
+    const listing = (await db.query("insert into listings(landlord_id,title,property_type,price_monthly,status) values($1,'Isolated test property','house',12000,'pending') returning id,currency,city", [landlord])).rows[0]
+    assert.equal(listing.currency, 'ETB')
+    assert.equal(listing.city, 'Addis Ababa')
+    await assert.rejects(db.query("update profiles set role='admin' where id=$1", [landlord]), /Not allowed/)
+    await assert.rejects(db.query("update listings set status='published' where id=$1", [listing.id]), /Only admins/)
+    const path = landlord + '/' + listing.id + '/photo.png'
+    await db.query("insert into storage.objects(bucket_id,name) values('listing-photos',$1)", [path])
+    await db.query("insert into listing_photos(listing_id,url) values($1,'https://example.test/photo.png')", [listing.id])
+    await as('authenticated', outsider)
+    await assert.rejects(db.query("insert into storage.objects(bucket_id,name) values('listing-photos',$1)", [path]), /row-level security/)
+    assert.equal((await db.query("update listings set status='draft' where id=$1 returning id", [listing.id])).rows.length, 0)
+    await as('anon')
+    assert.equal((await db.query('select id from listings')).rows.length, 0)
+    assert.equal((await db.query('select id from listing_photos')).rows.length, 0)
+    await as('authenticated', admin)
+    assert.equal((await db.query('select id from listings')).rows.length, 1)
+    await db.query("update listings set status='published' where id=$1", [listing.id])
+    await as('anon')
+    assert.equal((await db.query('select id from listings')).rows.length, 1)
+    assert.equal((await db.query('select id from listing_photos')).rows.length, 1)
+    await as('authenticated', outsider)
+    const viewing = (await db.query("insert into viewings(listing_id,tenant_id,scheduled_at) values($1,$2,now()+interval '1 day') returning id", [listing.id, outsider])).rows[0]
+    await as('authenticated', stranger)
+    assert.equal((await db.query("update viewings set status='cancelled' where id=$1 returning id", [viewing.id])).rows.length, 0)
+    await as('authenticated', landlord)
+    assert.equal((await db.query("update viewings set status='confirmed' where id=$1 returning status", [viewing.id])).rows[0].status, 'confirmed')
+    await as('authenticated', outsider)
+    assert.equal((await db.query("update viewings set status='cancelled' where id=$1 returning status", [viewing.id])).rows[0].status, 'cancelled')
+  } finally {
+    await db.close()
+  }
+})
