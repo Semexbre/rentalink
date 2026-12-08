@@ -11,21 +11,20 @@ function readPhotos(formData: FormData, errorPath: string) {
   return files
 }
 
-async function uploadPhotos(supabase: Awaited<ReturnType<typeof createClient>>, userId: string, listingId: string, files: File[], startAt = 0) {
-  let failed = false
+async function uploadPhotos(supabase: any, userId: string, listingId: string, files: File[], startAt = 0) {
   for (const [i, file] of files.entries()) {
-    const extension = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' }[file.type]
-    const path = `${userId}/${listingId}/${Date.now()}-${i}.${extension}`
-    const { error } = await supabase.storage.from('listing-photos').upload(path, file)
-    if (error) { failed = true; continue }
-    const { data } = supabase.storage.from('listing-photos').getPublicUrl(path)
-    const { error: photoError } = await supabase.from('listing_photos').insert({ listing_id: listingId, url: data.publicUrl, position: startAt + i })
-    if (photoError) {
-      failed = true
-      await supabase.storage.from('listing-photos').remove([path])
+    const ext = (file.name.split('.').pop() ?? 'jpg').toLowerCase().replace(/[^a-z0-9]/g, '')
+    const path = `${userId}/${listingId}/${crypto.randomUUID()}.${ext}`
+    const { error } = await supabase.storage
+      .from('listing-photos')
+      .upload(path, file, { contentType: file.type })
+    if (error) {
+      console.error('Photo upload failed:', file.name, error.message)
+      continue
     }
+    const { data } = supabase.storage.from('listing-photos').getPublicUrl(path)
+    await supabase.from('listing_photos').insert({ listing_id: listingId, url: data.publicUrl, position: startAt + i })
   }
-  return failed
 }
 
 export async function createListing(formData: FormData) {
