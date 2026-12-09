@@ -51,7 +51,10 @@ export async function createListing(formData: FormData) {
     .insert({ ...parsed.data, landlord_id: user.id, status: 'pending' })
     .select('id')
     .single()
-  if (error || !listing) redirect('/dashboard/landlord/listings/new?error=save')
+  if (error || !listing) {
+    console.error('Listing insert failed', { code: error?.code, message: error?.message })
+    redirect('/dashboard/landlord/listings/new?error=save')
+  }
 
   if (await uploadPhotos(supabase, user.id, listing.id, files)) redirect('/dashboard/landlord?error=photos')
   redirect('/dashboard/landlord')

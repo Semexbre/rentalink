@@ -425,3 +425,36 @@ test('map refits multiple results and recenters when only one remains', () => {
   assert.equal(calls[1][1][0], 11)
   assert.equal(calls[1][1][1], 40)
 })
+
+test('property submission shows pending feedback and blocks duplicate clicks', () => {
+  const form = load('src/components/listings/ListingSubmissionForm.tsx', {
+    react: { useState: () => ['', () => {}] },
+    'react-dom': { useFormStatus: () => ({ pending: true }) },
+  })
+  const html = require('react-dom/server').renderToStaticMarkup(form.default({ action: async () => {}, children: null }))
+  assert.match(html, /Submitting your property/)
+  assert.match(html, /disabled=""/)
+  assert.match(html, /Please wait/)
+})
+
+test('blocked native form validation gets an explicit field error', () => {
+  let error = ''
+  const form = load('src/components/listings/ListingSubmissionForm.tsx', {
+    react: { useState: () => ['', (value) => { error = value }] },
+    'react-dom': { useFormStatus: () => ({ pending: false }) },
+  })
+  const element = form.default({ action: async () => {}, children: null })
+  element.props.onInvalidCapture({ target: { name: 'price_monthly', validationMessage: 'Enter a valid price.' } })
+  assert.equal(error, 'Please check price monthly: Enter a valid price.')
+})
+
+test('new property form supports decimal rents and enforces the server title length', async () => {
+  const page = load('src/app/dashboard/landlord/listings/new/page.tsx', {
+    '@/actions/listings': { createListing: async () => {} },
+    '@/components/map/LocationPicker': { default: () => null },
+    '@/components/listings/ListingSubmissionForm': { default: ({ children }) => require('react').createElement('form', null, children) },
+  })
+  const html = require('react-dom/server').renderToStaticMarkup(await page.default({ searchParams: Promise.resolve({}) }))
+  assert.match(html, /minLength="5"/)
+  assert.match(html, /step="0.01"/)
+})
