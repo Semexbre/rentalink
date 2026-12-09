@@ -1,4 +1,6 @@
 'use server'
+import { after } from 'next/server'
+import { notifyUser } from '@/lib/notifications/notify'
 import { redirect } from 'next/navigation'
 import { revalidatePath } from 'next/cache'
 import { createClient } from '@/lib/supabase/server'
@@ -11,20 +13,27 @@ function readPhotos(formData: FormData, errorPath: string) {
   return files
 }
 
-async function uploadPhotos(supabase: any, userId: string, listingId: string, files: File[], startAt = 0) {
+async function uploadPhotos(supabase: Awaited<ReturnType<typeof createClient>>, userId: string, listingId: string, files: File[], startAt = 0) {
+  let failed = false
   for (const [i, file] of files.entries()) {
-    const ext = (file.name.split('.').pop() ?? 'jpg').toLowerCase().replace(/[^a-z0-9]/g, '')
+    const ext = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' }[file.type]
     const path = `${userId}/${listingId}/${crypto.randomUUID()}.${ext}`
     const { error } = await supabase.storage
       .from('listing-photos')
       .upload(path, file, { contentType: file.type })
     if (error) {
+      failed = true
       console.error('Photo upload failed:', file.name, error.message)
       continue
     }
     const { data } = supabase.storage.from('listing-photos').getPublicUrl(path)
-    await supabase.from('listing_photos').insert({ listing_id: listingId, url: data.publicUrl, position: startAt + i })
+    const { error: photoError } = await supabase.from('listing_photos').insert({ listing_id: listingId, url: data.publicUrl, position: startAt + i })
+    if (photoError) {
+      failed = true
+      await supabase.storage.from('listing-photos').remove([path])
+    }
   }
+  return failed
 }
 
 export async function createListing(formData: FormData) {
@@ -107,10 +116,17 @@ export async function reviewListing(id: string, approve: boolean) {
   if (!user) redirect('/login')
   const { data: profile } = await supabase.from('profiles').select('role').eq('id', user.id).single()
   if (profile?.role !== 'admin') throw new Error('Only admins can review listings.')
-  const { data, error } = await supabase.from('listings')
-    .update({ status: approve ? 'published' : 'draft' }).eq('id', id).select('id').single()
-  if (error || !data) throw new Error('Could not review the listing.')
+  const { data: l, error } = await supabase.from('listings')
+    .update({ status: approve ? 'published' : 'draft' }).eq('id', id).select('id,title,landlord_id').single()
+  if (error || !l) throw new Error('Could not review the listing.')
+  after(() => notifyUser(
+    l.landlord_id,
+    approve ? 'Your listing is live 🎉' : 'Your listing needs changes',
+    approve ? `"${l.title}" was approved and is now public.` : `"${l.title}" was not approved. Please edit it and resubmit.`,
+    '/dashboard/landlord'
+  ))
   revalidatePath('/admin/listings')
+  revalidatePath('/dashboard/landlord')
   revalidatePath('/')
   revalidatePath('/listings')
   revalidatePath(`/listings/${id}`)

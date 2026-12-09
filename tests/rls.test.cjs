@@ -22,6 +22,7 @@ test('isolated PostgreSQL: registration, photos, approval and public visibility 
     await db.exec(fs.readFileSync('supabase/schema.sql', 'utf8'))
     await db.exec(fs.readFileSync('supabase/migrations/202612070001_stage_fixes.sql', 'utf8'))
     await db.exec('grant select, insert, update, delete on all tables in schema public, storage to anon, authenticated;')
+    await db.exec(fs.readFileSync('supabase/migrations/202612090001_verification_notifications.sql', 'utf8'))
     const landlord = '00000000-0000-0000-0000-000000000001'
     const admin = '00000000-0000-0000-0000-000000000002'
     const outsider = '00000000-0000-0000-0000-000000000003'
@@ -65,6 +66,28 @@ test('isolated PostgreSQL: registration, photos, approval and public visibility 
     assert.equal((await db.query("update viewings set status='confirmed' where id=$1 returning status", [viewing.id])).rows[0].status, 'confirmed')
     await as('authenticated', outsider)
     assert.equal((await db.query("update viewings set status='cancelled' where id=$1 returning status", [viewing.id])).rows[0].status, 'cancelled')
+    await as('authenticated', landlord)
+    await assert.rejects(db.query("update profiles set verification_status='approved' where id=$1", [landlord]), /Not allowed/)
+    await assert.rejects(db.query("update profiles set verification_status='pending' where id=$1", [landlord]), /Not allowed/)
+    await db.query("insert into storage.objects(bucket_id,name) values('id-documents',$1)", [landlord + '/id.png'])
+    await as('postgres')
+    await db.query("insert into profile_private(id,id_document_path,telegram_link_code,telegram_link_expires_at) values($1,$2,'ABCD1234',now()+interval '15 minutes')", [landlord, landlord + '/id.png'])
+    await as('authenticated', landlord)
+    assert.equal((await db.query('select id from profile_private')).rows.length, 1)
+    await assert.rejects(db.query("update profile_private set telegram_id='999' where id=$1", [landlord]), /permission denied|row-level security/)
+    await db.query("update profiles set verification_status='pending' where id=$1", [landlord])
+    await as('authenticated', stranger)
+    assert.equal((await db.query('select id from profile_private')).rows.length, 0)
+    assert.equal((await db.query("select id from storage.objects where bucket_id='id-documents'")).rows.length, 0)
+    await as('authenticated', admin)
+    await db.query("update profiles set verified=true,verification_status='approved' where id=$1", [landlord])
+    await as('postgres')
+    assert.equal((await db.query("select public from storage.buckets where id='id-documents'")).rows[0].public, false)
+    const consume = "update profile_private set telegram_id='123',telegram_link_code=null,telegram_link_expires_at=null where telegram_link_code='ABCD1234' and telegram_link_expires_at>now() returning id"
+    assert.equal((await db.query(consume)).rows.length, 1)
+    assert.equal((await db.query(consume)).rows.length, 0)
+    await db.query("update profile_private set telegram_link_code='ABCD1234',telegram_link_expires_at=now()-interval '1 minute' where id=$1", [landlord])
+    assert.equal((await db.query(consume)).rows.length, 0)
   } finally {
     await db.close()
   }

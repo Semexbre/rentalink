@@ -9,7 +9,7 @@ function load(file, mocks = {}) {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, jsx: ts.JsxEmit.ReactJSX },
   }).outputText
   const exports = {}
-  vm.runInNewContext(code, { exports, require: (name) => mocks[name] ?? require(name), FormData, File, Date, process, URL })
+  vm.runInNewContext(code, { exports, require: (name) => mocks[name] ?? require(name), FormData, File, Date, process, URL, crypto: require('node:crypto').webcrypto, console })
   return exports
 }
 
@@ -30,11 +30,15 @@ function client(results, role = 'tenant') {
 }
 
 function actions(file, db) {
+  db.deferred = []
+  db.notifications = []
   return load(file, {
     '@/lib/supabase/server': { createClient: async () => db },
     '@/lib/validators': load('src/lib/validators.ts'),
     'next/navigation': { redirect: (url) => { throw new Error(`redirect:${url}`) } },
     'next/cache': { revalidatePath() {} },
+    'next/server': { after: (callback) => db.deferred.push(callback) },
+    '@/lib/notifications/notify': { notifyUser: async (...args) => db.notifications.push(args) },
   })
 }
 
@@ -137,7 +141,7 @@ test('listing creation saves pending status, local defaults and photo metadata',
   assert.equal(inserted.landlord_id, 'user')
   assert.equal(inserted.city, 'Addis Ababa')
   assert.equal(inserted.price_monthly, 12000)
-  assert.match(uploads[0].path, /^user\/listing\/\d+-0\.png$/)
+  assert.match(uploads[0].path, /^user\/listing\/[a-f0-9-]+\.png$/)
   const photo = db.calls.find((c) => c.table === 'listing_photos' && c.method === 'insert').args[0]
   assert.equal(photo.listing_id, 'listing')
   assert.equal(photo.position, 0)
@@ -297,4 +301,40 @@ test('an owned listing edit returns to pending review', async () => {
   const db = client([{ data: { id: 'listing' }, error: null }])
   await assert.rejects(actions('src/actions/listings.ts', db).updateListing('listing', listingForm()), /redirect:\/dashboard\/landlord$/)
   assert.equal(db.calls.find((c) => c.method === 'update').args[0].status, 'pending')
+})
+
+test('listing approval schedules the landlord notification only after a successful save', async () => {
+  const db = client([{ data: { id: 'listing', title: 'Test home', landlord_id: 'landlord' }, error: null }], 'admin')
+  await actions('src/actions/listings.ts', db).reviewListing('listing', true)
+  assert.equal(db.deferred.length, 1)
+  assert.equal(db.notifications.length, 0)
+  await db.deferred[0]()
+  assert.equal(db.notifications[0][0], 'landlord')
+})
+
+test('failed approval does not schedule a success notification', async () => {
+  const db = client([{ data: null, error: { message: 'denied' } }], 'admin')
+  await assert.rejects(actions('src/actions/listings.ts', db).reviewListing('listing', true), /Could not review/)
+  assert.equal(db.deferred.length, 0)
+})
+
+test('saved messages return immediately and notify the other participant afterward', async () => {
+  const row = { id: 'message', sender_id: 'user', body: 'Hello', created_at: new Date().toISOString() }
+  const db = client([
+    { data: row, error: null },
+    { data: { tenant_id: 'user', listings: { title: 'Test home', landlord_id: 'landlord' } }, error: null },
+  ])
+  const form = new FormData(); form.set('body', 'Hello')
+  assert.equal(await actions('src/actions/messages.ts', db).sendMessage('thread', form), row)
+  assert.equal(db.notifications.length, 0)
+  await db.deferred[0]()
+  assert.equal(db.notifications.length, 1)
+  assert.equal(db.notifications[0][0], 'landlord')
+})
+
+test('verification review rejects non-admin callers', async () => {
+  const db = client([], 'landlord')
+  await assert.rejects(actions('src/actions/admin.ts', db).reviewVerification('other-user', true), /Only admins/)
+  assert.equal(db.calls.some((c) => c.method === 'update'), false)
+  assert.equal(db.deferred.length, 0)
 })
