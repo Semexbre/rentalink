@@ -86,6 +86,16 @@ test('isolated PostgreSQL: registration, photos, approval and public visibility 
     const consume = "update profile_private set telegram_id='123',telegram_link_code=null,telegram_link_expires_at=null where telegram_link_code='ABCD1234' and telegram_link_expires_at>now() returning id"
     assert.equal((await db.query(consume)).rows.length, 1)
     assert.equal((await db.query(consume)).rows.length, 0)
+    await as('authenticated', outsider)
+    await db.query('insert into favorites(user_id,listing_id) values($1,$2)', [outsider, listing.id])
+    assert.equal((await db.query('select listing_id from favorites')).rows.length, 1)
+    await as('authenticated', stranger)
+    assert.equal((await db.query('select listing_id from favorites')).rows.length, 0)
+    await assert.rejects(db.query('insert into favorites(user_id,listing_id) values($1,$2)', [landlord, listing.id]), /row-level security/)
+    assert.equal((await db.query('delete from favorites where user_id=$1 returning listing_id', [outsider])).rows.length, 0)
+    await as('authenticated', outsider)
+    assert.equal((await db.query('delete from favorites where user_id=$1 returning listing_id', [outsider])).rows.length, 1)
+    await as('postgres')
     await db.query("update profile_private set telegram_link_code='ABCD1234',telegram_link_expires_at=now()-interval '1 minute' where id=$1", [landlord])
     assert.equal((await db.query(consume)).rows.length, 0)
   } finally {

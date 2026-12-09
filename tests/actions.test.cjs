@@ -4,12 +4,16 @@ const fs = require('node:fs')
 const vm = require('node:vm')
 const ts = require('typescript')
 
-function load(file, mocks = {}) {
+function load(file, mocks = {}, env = process.env) {
   const code = ts.transpileModule(fs.readFileSync(file, 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, jsx: ts.JsxEmit.ReactJSX },
   }).outputText
   const exports = {}
-  vm.runInNewContext(code, { exports, require: (name) => mocks[name] ?? require(name), FormData, File, Date, process, URL, crypto: require('node:crypto').webcrypto, console })
+  const defaults = {
+    '@/lib/favorites': { getSavedIds: async () => null },
+    '@/components/map/MapView': { default: () => null },
+  }
+  vm.runInNewContext(code, { exports, require: (name) => mocks[name] ?? defaults[name] ?? require(name), FormData, File, Date, process: { env, cwd: process.cwd }, URL, URLSearchParams, crypto: require('node:crypto').webcrypto, console })
   return exports
 }
 
@@ -21,7 +25,7 @@ function client(results, role = 'tenant') {
     from(table) {
       const result = table === 'profiles' ? { data: { role } } : results.shift()
       const chain = { then: (resolve, reject) => Promise.resolve(result).then(resolve, reject) }
-      for (const method of ['upsert', 'insert', 'update', 'select', 'eq', 'single', 'order', 'limit']) {
+      for (const method of ['upsert', 'insert', 'update', 'delete', 'select', 'eq', 'single', 'maybeSingle', 'order', 'limit', 'not', 'gte', 'lte', 'ilike', 'or']) {
         chain[method] = (...args) => { calls.push({ table, method, args }); return chain }
       }
       return chain
@@ -337,4 +341,87 @@ test('verification review rejects non-admin callers', async () => {
   await assert.rejects(actions('src/actions/admin.ts', db).reviewVerification('other-user', true), /Only admins/)
   assert.equal(db.calls.some((c) => c.method === 'update'), false)
   assert.equal(db.deferred.length, 0)
+})
+
+test('map coordinates require a valid pair and preserve zero', () => {
+  const { listingSchema } = load('src/lib/validators.ts')
+  const base = { title: 'Test home', property_type: 'house', price_monthly: '1000' }
+  assert.equal(listingSchema.parse({ ...base, lat: '', lng: '' }).lat, undefined)
+  assert.equal(listingSchema.parse({ ...base, lat: '0', lng: '0' }).lat, 0)
+  assert.equal(listingSchema.safeParse({ ...base, lat: '9', lng: '' }).success, false)
+  assert.equal(listingSchema.safeParse({ ...base, lat: '91', lng: '38' }).success, false)
+})
+
+test('favorite reads and writes fail explicitly rather than showing success', async () => {
+  for (const results of [
+    [{ data: null, error: { message: 'read failed' } }],
+    [{ data: null, error: null }, { error: { message: 'insert failed' } }],
+    [{ data: { listing_id: 'listing' }, error: null }, { error: { message: 'delete failed' } }],
+  ]) {
+    const db = client(results)
+    await assert.rejects(actions('src/actions/favorites.ts', db).toggleFavorite('listing'), /Could not/)
+  }
+})
+
+test('favorite toggles write only the authenticated user and require login', async () => {
+  const db = client([{ data: null, error: null }, { error: null }])
+  await actions('src/actions/favorites.ts', db).toggleFavorite('listing')
+  assert.equal(db.calls.find((c) => c.method === 'insert').args[0].user_id, 'user')
+  const guest = client([])
+  guest.auth.getUser = async () => ({ data: { user: null } })
+  await assert.rejects(actions('src/actions/favorites.ts', guest).toggleFavorite('listing'), /redirect:\/login/)
+  assert.equal(guest.calls.length, 0)
+})
+
+test('favorite read failure never presents unknown favorites as unsaved', async () => {
+  const db = client([{ data: null, error: { message: 'failed' } }])
+  assert.equal(await load('src/lib/favorites.ts').getSavedIds(db), null)
+})
+
+test('search handles repeated parameters, rejects invalid numeric filters and quotes filter values', async () => {
+  const db = client([{ data: [], error: null }])
+  const page = load('src/app/listings/page.tsx', {
+    '@/lib/supabase/server': { createClient: async () => db },
+    '@/components/listings/ListingCard': { default: () => null },
+  })
+  await page.default({ searchParams: Promise.resolve({ q: ['Bole, (near "park")', 'ignored'], min: 'NaN', max: 'Infinity', beds: '1.5', type: 'invalid', view: 'map' }) })
+  assert.equal(db.calls.some((c) => ['gte', 'lte'].includes(c.method)), false)
+  assert.equal(db.calls.some((c) => c.method === 'eq' && c.args[0] === 'property_type'), false)
+  assert.match(db.calls.find((c) => c.method === 'or').args[0], /title\.ilike\."%Bole,/)
+  assert.equal(db.calls.filter((c) => c.method === 'not').length, 2)
+})
+
+test('sitemap uses the publishable key and normalizes the site URL', async () => {
+  const db = client([{ data: [{ id: 'listing', updated_at: '2026-12-09' }], error: null }])
+  let key
+  const sitemap = load('src/app/sitemap.ts', {
+    '@supabase/supabase-js': { createClient: (_url, value) => { key = value; return db } },
+  }, { NEXT_PUBLIC_SUPABASE_URL: 'https://example.invalid', NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: 'publishable', NEXT_PUBLIC_SITE_URL: 'https://rent.example/' })
+  const entries = await sitemap.default()
+  assert.equal(key, 'publishable')
+  assert.equal(entries[2].url, 'https://rent.example/listings/listing')
+  assert.ok(db.calls.some((c) => c.method === 'eq' && c.args[0] === 'status' && c.args[1] === 'published'))
+})
+
+test('map refits multiple results and recenters when only one remains', () => {
+  const calls = []
+  const map = { fitBounds: (...args) => calls.push(['bounds', ...args]), setView: (...args) => calls.push(['center', ...args]) }
+  const view = load('src/components/map/MapViewInner.tsx', {
+    'leaflet/dist/leaflet.css': {},
+    react: { useEffect: (callback) => callback() },
+    'react-leaflet': { MapContainer: 'map', TileLayer: 'tiles', Marker: 'marker', Popup: 'popup', useMap: () => map },
+    './pin': { pin: {}, ADDIS: [9.0192, 38.7525], TILES: '', ATTRIBUTION: '' },
+  })
+  for (const points of [
+    [{ id: '1', lat: 9, lng: 38, title: 'One' }, { id: '2', lat: 10, lng: 39, title: 'Two' }],
+    [{ id: '3', lat: 11, lng: 40, title: 'Three' }],
+  ]) {
+    const element = view.default({ points })
+    const fit = element.props.children[1]
+    fit.type(fit.props)
+  }
+  assert.equal(calls[0][0], 'bounds')
+  assert.equal(calls[1][0], 'center')
+  assert.equal(calls[1][1][0], 11)
+  assert.equal(calls[1][1][1], 40)
 })

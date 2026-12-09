@@ -1,6 +1,7 @@
 import { notFound, redirect } from 'next/navigation'
 import { createClient } from '@/lib/supabase/server'
 import { updateListing } from '@/actions/listings'
+import LocationPicker from '@/components/map/LocationPicker'
 
 export default async function EditListing({
   params, searchParams,
@@ -49,6 +50,7 @@ export default async function EditListing({
         <input name="address" defaultValue={l.address ?? ''} placeholder="Address" className={f} />
         <label className="block text-sm text-gray-600">Add more photos (max 10 in total)</label>
         <input name="photos" type="file" accept="image/jpeg,image/png,image/webp" multiple className={f} />
+        <LocationPicker initialLat={l.lat} initialLng={l.lng} />
         <p className="text-sm text-gray-500">JPEG, PNG or WebP; 5 MB each, 10 MB per upload.</p>
         <button className="w-full rounded bg-black p-2 text-white">Save and resubmit</button>
       </form>

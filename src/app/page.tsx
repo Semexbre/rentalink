@@ -1,8 +1,9 @@
 import { createClient } from '@/lib/supabase/server'
 import ListingCard, { ListingRow } from '@/components/listings/ListingCard'
-
+import { getSavedIds } from '@/lib/favorites'
 export default async function Home() {
   const supabase = await createClient()
+  const saved = await getSavedIds(supabase)
   const { data, error } = await supabase
     .from('listings')
     .select('id,title,price_monthly,currency,bedrooms,sub_city,neighborhood,listing_photos(url,position)')
@@ -26,7 +27,7 @@ export default async function Home() {
         {error ? <p role="alert" className="text-red-700">Listings could not be loaded. Please try again shortly.</p>
           : !data?.length && <p className="text-gray-500">No listings yet.</p>}
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {(data as unknown as ListingRow[] | null)?.map((l) => <ListingCard key={l.id} l={l} />)}
+          {(data as unknown as ListingRow[] | null)?.map((l) => <ListingCard key={l.id} l={l} saved={saved ? saved.has(l.id) : null} />)}
         </div>
       </section>
     </main>

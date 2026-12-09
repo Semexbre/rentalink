@@ -36,7 +36,7 @@ export default async function Navbar() {
         <Link href="/listings" className={link}>
           Browse
         </Link>
-
+      {user && <Link href="/favorites" className={link}>Saved</Link>}
         {user && (
           <Link href="/inbox" className={link}>
             Messages

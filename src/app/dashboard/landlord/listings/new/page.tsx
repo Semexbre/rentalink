@@ -1,5 +1,5 @@
 import { createListing } from '@/actions/listings'
-
+import LocationPicker from '@/components/map/LocationPicker'
 export default async function NewListing({ searchParams }: { searchParams: Promise<{ error?: string }> }) {
   const { error } = await searchParams
   const f = 'w-full rounded border p-2'
@@ -22,6 +22,7 @@ export default async function NewListing({ searchParams }: { searchParams: Promi
           <input name="neighborhood" placeholder="Neighborhood" className={f} />
         </div>
         <input name="address" placeholder="Address" className={f} />
+        <LocationPicker />
         <input name="photos" type="file" accept="image/jpeg,image/png,image/webp" multiple className={f} />
         <p className="text-sm text-gray-500">Up to 10 photos. JPEG, PNG or WebP; 5 MB each, 10 MB total.</p>
         <button className="w-full rounded bg-black p-2 text-white">Submit for review</button>

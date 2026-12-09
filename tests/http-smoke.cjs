@@ -40,12 +40,17 @@ const request = (path, options = {}) => fetch(base + path, { redirect: 'manual',
     assert.equal(home.status, 200)
     assert.match(await home.text(), /Find your next home/)
     assert.equal((await request('/listings')).status, 200)
+    assert.equal((await request('/listings?view=map&q=Bole&q=ignored&min=invalid&type=unknown')).status, 200)
+    const sitemap = await request('/sitemap.xml')
+    assert.equal(sitemap.status, 200)
+    assert.match(await sitemap.text(), /<urlset/)
+    assert.equal((await request('/robots.txt')).status, 200)
     console.log('PASS landing page and public listings')
     const login = await request('/login')
     assert.equal(login.status, 200)
     const html = await login.text()
     assert.ok(html.includes('Create account'))
-    for (const path of ['/dashboard', '/dashboard/tenant', '/dashboard/landlord', '/dashboard/landlord/listings/new', '/admin/listings', '/inbox']) {
+    for (const path of ['/favorites', '/account', '/dashboard', '/dashboard/tenant', '/dashboard/landlord', '/dashboard/landlord/listings/new', '/admin/listings', '/inbox']) {
       const response = await request(path)
       assert.equal(response.status, 307)
       assert.equal(new URL(response.headers.get('location'), base).pathname, '/login')
